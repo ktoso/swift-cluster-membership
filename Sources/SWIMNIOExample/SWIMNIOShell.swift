@@ -105,19 +105,31 @@ public actor SWIMNIOShell {
                 group.addTask {
                     do {
                         for try await envelope in inbound {
-                            let bytes = envelope.data.getBytes(at: 0, length: envelope.data.readableBytes)!
-                            let message = try decoder.decode(SWIM.Message.self, from: Data(bytes))
-                            shellMetrics.messageInboundCount.increment()
-                            shellMetrics.messageInboundBytes.record(bytes.count)
-                            self.log.trace(
-                                "Read successful: \(message.messageCaseDescription)",
-                                metadata: [
-                                    "remoteAddress": "\(envelope.remoteAddress)",
-                                    "swim/message/type": "\(message.messageCaseDescription)",
-                                    "swim/message": "\(message)",
-                                ]
-                            )
-                            await self.receiveMessage(message, from: self.node(from: envelope.remoteAddress))
+                            // A single malformed or unexpected datagram must never terminate inbound processing,
+                            // otherwise any peer could silence this node with one bad packet.
+                            do {
+                                guard let bytes = envelope.data.getBytes(at: 0, length: envelope.data.readableBytes)
+                                else {
+                                    continue
+                                }
+                                let message = try decoder.decode(SWIM.Message.self, from: Data(bytes))
+                                shellMetrics.messageInboundCount.increment()
+                                shellMetrics.messageInboundBytes.record(bytes.count)
+                                self.log.trace(
+                                    "Read successful: \(message.messageCaseDescription)",
+                                    metadata: [
+                                        "remoteAddress": "\(envelope.remoteAddress)",
+                                        "swim/message/type": "\(message.messageCaseDescription)",
+                                        "swim/message": "\(message)",
+                                    ]
+                                )
+                                await self.receiveMessage(message, from: self.node(from: envelope.remoteAddress))
+                            } catch {
+                                self.log.warning(
+                                    "Dropping undecodable inbound message: \(error)",
+                                    metadata: ["remoteAddress": "\(envelope.remoteAddress)"]
+                                )
+                            }
                         }
                     } catch {
                         self.log.error("Inbound error: \(error)")
@@ -125,8 +137,10 @@ public actor SWIMNIOShell {
                 }
 
                 group.addTask {
-                    do {
-                        for await (message, node) in self.outboundStream {
+                    for await (message, node) in self.outboundStream {
+                        // Failing to send to one peer (bad address, unreachable host, encoding failure, ...)
+                        // must not stop us from sending to all the other peers.
+                        do {
                             let data = try encoder.encode(message)
                             var buffer = ByteBuffer()
                             buffer.writeBytes(data)
@@ -135,9 +149,12 @@ public actor SWIMNIOShell {
                             shellMetrics.messageOutboundCount.increment()
                             shellMetrics.messageOutboundBytes.record(data.count)
                             try await outbound.write(envelope)
+                        } catch {
+                            self.log.warning(
+                                "Failed to send message to [\(node)], dropping it: \(error)",
+                                metadata: ["swim/target": "\(node)"]
+                            )
                         }
-                    } catch {
-                        self.log.error("Outbound error: \(error)")
                     }
                 }
             }

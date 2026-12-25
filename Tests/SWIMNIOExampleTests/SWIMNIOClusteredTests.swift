@@ -46,6 +46,36 @@ struct SWIMNIOClusteredTests {
     }
 
     @Test
+    func test_real_garbageDatagram_shouldNotStopInboundProcessing() async throws {
+        try await withRealClusteredTestScope { cluster in
+            let (first, _) = try await cluster.makeClusterNode { settings in
+                settings.swim.probeInterval = .milliseconds(200)
+            }
+
+            // a single malformed datagram must not terminate the node's inbound processing
+            let client = try await DatagramBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+                .bind(host: "127.0.0.1", port: 0).get()
+            let garbage = client.allocator.buffer(string: "this is definitely not a SWIM message")
+            try await client.writeAndFlush(
+                AddressedEnvelope(
+                    remoteAddress: try SocketAddress(ipAddress: "127.0.0.1", port: first.shell.node.port),
+                    data: garbage
+                )
+            ).get()
+            try await client.close().get()
+            try await Task.sleep(for: .milliseconds(300))
+
+            let (_, _) = try await cluster.makeClusterNode { settings in
+                settings.swim.probeInterval = .milliseconds(200)
+                settings.swim.initialContactPoints = [first.shell.node]
+            }
+
+            try await cluster.capturedLogs(of: first.shell.node)
+                .log(grep: #""swim/members/count": 2"#, within: .seconds(10))
+        }
+    }
+
+    @Test
     func test_real_peers_2_connect_first_terminates() async throws {
         try await withRealClusteredTestScope { cluster in
             let (firstHandler, firstChannel) = try await cluster.makeClusterNode { settings in
