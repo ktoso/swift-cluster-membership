@@ -144,9 +144,17 @@ extension SWIM.Status {
         }
     }
 
-    /// - Returns `true` if `self` is greater than or equal to `other` based on the
-    ///   following ordering: `alive(N)` < `suspect(N)` < `alive(N+1)` < `suspect(N+1)` < `dead`
+    /// - Returns: `true` if `self` supersedes (or equals) `other` in the SWIM 4.2 + Lifeguard IV.B partial order:
+    ///   `alive(N) < suspect(N, S1) < unreachable(N) < alive(N+1) < ... < dead`,
+    ///   where two same-incarnation `.suspect` statuses are ordered by `other.suspectedBy.isSubset(of: self.suspectedBy)`
+    ///   (non-nested suspicion sets are incomparable and neither supersedes the other)
     public func supersedes(_ other: SWIM.Status) -> Bool {
-        self >= other
+        if case .suspect(let selfInc, let selfSuspectedBy) = self,
+            case .suspect(let otherInc, let otherSuspectedBy) = other,
+            selfInc == otherInc
+        {
+            return otherSuspectedBy.isSubset(of: selfSuspectedBy)
+        }
+        return self >= other
     }
 }

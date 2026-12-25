@@ -305,6 +305,20 @@ final class SWIMInstanceTests {
         #expect(gossiped.first?.isSuspect == true)
     }
 
+    @Test
+    func test_status_supersedes_incomparableSuspectSetsShouldNotSupersedeEachOther() {
+        let s1: SWIM.Status = .suspect(incarnation: 1, suspectedBy: [self.secondNode])
+        let s2: SWIM.Status = .suspect(incarnation: 1, suspectedBy: [self.thirdNode])
+        let both: SWIM.Status = .suspect(incarnation: 1, suspectedBy: [self.secondNode, self.thirdNode])
+
+        #expect(!s1.supersedes(s2))
+        #expect(!s2.supersedes(s1))
+        #expect(s1.supersedes(s1))
+        #expect(both.supersedes(s1))
+        #expect(both.supersedes(s2))
+        #expect(!s1.supersedes(both))
+    }
+
     // ==== ------------------------------------------------------------------------------------------------------------
     // MARK: Marking members as various statuses
     @Test

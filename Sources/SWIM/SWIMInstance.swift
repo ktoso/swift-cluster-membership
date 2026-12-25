@@ -308,8 +308,16 @@ extension SWIM {
             suspectedBy: Set<ClusterMembership.Node>,
             previouslySuspectedBy: Set<ClusterMembership.Node>
         ) -> Set<ClusterMembership.Node> {
-            // Lifeguard IV.B: merge independent confirmations; taking the smallest K under `Node` order makes merge commutative
-            self.capSuspicions(previouslySuspectedBy.union(suspectedBy))
+            // Lifeguard IV.B: once saturated at `maxIndependentSuspicions`, ignore additional confirmations to avoid gossip churn
+            guard previouslySuspectedBy.count < self.settings.lifeguard.maxIndependentSuspicions else {
+                return previouslySuspectedBy
+            }
+            var newSuspectedBy = previouslySuspectedBy
+            for suspectedBy in suspectedBy.sorted()
+            where newSuspectedBy.count < self.settings.lifeguard.maxIndependentSuspicions {
+                newSuspectedBy.update(with: suspectedBy)
+            }
+            return newSuspectedBy
         }
 
         /// Normalize an incoming status before applying it in `addMember` or `mark`:
