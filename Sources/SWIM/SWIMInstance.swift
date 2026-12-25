@@ -403,6 +403,19 @@ extension SWIM {
                 return directives
             }
 
+            // SWIM 4.2: a never-seen node arriving already `.dead` is tombstoned and gossiped as `.dead`
+            // without storing it in `_members` or retiring any live UID at the same host/port
+            if status.isDead {
+                let deadMember = SWIM.Member(node: node, status: .dead, protocolPeriod: self.protocolPeriod)
+                if let uid = node.uid {
+                    let deadline = self.protocolPeriod + self.settings.tombstoneTimeToLiveInTicks
+                    self.removedDeadMemberTombstones.insert(MemberTombstone(uid: uid, deadlineProtocolPeriod: deadline))
+                }
+                self.addToGossip(member: deadMember)
+                directives.append(.memberAlreadyKnownDead(deadMember))
+                return directives
+            }
+
             /// if we're adding a node, it may be a reason to declare the previous "incarnation" as dead
             // TODO: could solve by another dictionary without the UIDs?
             if let withoutUIDMatchMember = self._members.first(where: {
@@ -535,6 +548,11 @@ extension SWIM {
 
         /// Mark a specific node/member with the new status.
         mutating func mark(_ node: Node, as status: SWIM.Status) -> MarkedDirective {
+            // SWIM 4.2: Confirm (`.dead`) is an absorbing state; tombstoned UIDs must never be resurrected
+            if self.hasTombstone(node) {
+                return .ignoredDueToOlderStatus(currentStatus: .dead)
+            }
+
             let previousStatusOption = self.status(of: node)
 
             var status = self.normalizeIncoming(status: status, for: node)

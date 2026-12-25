@@ -371,7 +371,21 @@ final class SWIMInstanceTests {
         )
         try self.validateMark(swim: &swim, peer: otherPeer, status: .dead, shouldSucceed: false)
 
-        #expect(swim.member(for: otherPeer)!.protocolPeriod == 0)
+        #expect(swim.member(for: otherPeer) == nil)
+        #expect(swim.hasTombstone(otherPeer))
+    }
+
+    @Test
+    func test_addMember_deadForUnknownUID_shouldTombstoneWithoutLeakingOrKillingLivePeer() {
+        var swim = SWIM.Instance(settings: SWIM.Settings(), myself: self.myselfNode)
+        let liveRestarted = ClusterMembership.Node(protocol: "test", host: "127.0.0.1", port: 7002, uid: 2223)
+        _ = swim.addMember(liveRestarted, status: .alive(incarnation: 0))
+
+        _ = swim.addMember(self.secondNode, status: .dead)
+
+        #expect(swim.member(for: self.secondNode) == nil)
+        #expect(swim.hasTombstone(self.secondNode))
+        #expect(swim.member(for: liveRestarted)?.isAlive == true)
     }
 
     // ==== ------------------------------------------------------------------------------------------------------------
