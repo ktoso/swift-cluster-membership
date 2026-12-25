@@ -32,6 +32,13 @@ var targets: [PackageDescription.Target] = [
     ),
 
     .target(
+        name: "SWIMCore",
+        dependencies: [
+            "ClusterMembership"
+        ]
+    ),
+
+    .target(
         name: "SWIM",
         dependencies: [
             "ClusterMembership",
@@ -78,6 +85,13 @@ var targets: [PackageDescription.Target] = [
     ),
 
     .testTarget(
+        name: "SWIMCoreTests",
+        dependencies: [
+            "SWIMCore"
+        ]
+    ),
+
+    .testTarget(
         name: "SWIMTests",
         dependencies: [
             "SWIM",
@@ -119,10 +133,14 @@ var dependencies: [Package.Dependency] = [
 
 ]
 
-let products: [PackageDescription.Product] = [
+var products: [PackageDescription.Product] = [
     .library(
         name: "ClusterMembership",
         targets: ["ClusterMembership"]
+    ),
+    .library(
+        name: "SWIMCore",
+        targets: ["SWIMCore"]
     ),
     .library(
         name: "SWIM",
@@ -133,6 +151,25 @@ let products: [PackageDescription.Product] = [
         targets: ["SWIMNIOExample"]
     ),
 ]
+
+if ProcessInfo.processInfo.environment["SWIM_ENABLE_ONEWAY"] != nil {
+    targets.append(
+        .target(
+            name: "SWIMDistributed",
+            dependencies: [
+                "ClusterMembership",
+                "SWIMCore",
+                .product(name: "Logging", package: "swift-log"),
+            ]
+        )
+    )
+    products.append(
+        .library(
+            name: "SWIMDistributed",
+            targets: ["SWIMDistributed"]
+        )
+    )
+}
 
 var package = Package(
     name: "swift-cluster-membership",
