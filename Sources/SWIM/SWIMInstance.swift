@@ -260,6 +260,11 @@ extension SWIM {
 
         private mutating func nextIncarnation() {
             self._incarnation += 1
+            // Keep our stored member entry in sync so gossip resets never overwrite
+            // a refutation with a stale incarnation 0 entry
+            if let stored = self._members[self.myself], stored.status.isAlive {
+                self._members[self.myself] = self.member
+            }
         }
 
         /// Creates a new SWIM algorithm instance.

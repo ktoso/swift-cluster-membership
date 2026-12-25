@@ -153,6 +153,32 @@ final class SWIMInstanceTests {
         #expect(swim.member(for: self.secondNode)?.isUnreachable == true)
     }
 
+    @Test
+    func test_refutation_shouldNotBeOverwrittenByStaleSelfMemberOnSubsequentChange() {
+        var swim = SWIM.Instance(settings: SWIM.Settings(), myself: self.myselfNode)
+        _ = swim.addMember(self.secondNode, status: .alive(incarnation: 0))
+
+        // refute suspicion about myself -> incarnation becomes 1
+        let suspectSelf = SWIM.Member(
+            node: self.myselfNode,
+            status: .suspect(incarnation: 0, suspectedBy: [self.secondNode]),
+            protocolPeriod: 0
+        )
+        _ = swim.onGossipPayload(.membership([suspectSelf]))
+        #expect(swim.incarnation == 1)
+
+        // another membership change triggers gossip reset
+        _ = swim.addMember(self.thirdNode, status: .alive(incarnation: 0))
+
+        guard case .membership(let gossiped) = swim.makeGossipPayload(to: self.secondNode) else {
+            Issue.record("Expected membership gossip")
+            return
+        }
+        let aboutMyself = gossiped.filter { $0.node == self.myselfNode }
+        #expect(aboutMyself.count == 1)
+        #expect(aboutMyself.first?.status == .alive(incarnation: 1))
+    }
+
     // ==== ------------------------------------------------------------------------------------------------------------
     // MARK: Marking members as various statuses
     @Test
