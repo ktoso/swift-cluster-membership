@@ -219,6 +219,34 @@ final class SWIMInstanceTests {
         }
     }
 
+    @Test
+    func test_gossipAboutStaleOldUID_shouldNotKillLiveRestartedNode() {
+        var swim = SWIM.Instance(settings: SWIM.Settings(), myself: self.myselfNode)
+        let restarted = ClusterMembership.Node(protocol: "test", host: "127.0.0.1", port: 7002, uid: 2223)
+        _ = swim.addMember(restarted, status: .alive(incarnation: 0))
+
+        // a lagging peer still gossips the old UID at the same host/port
+        let staleOldUID = SWIM.Member(node: self.secondNode, status: .alive(incarnation: 0), protocolPeriod: 0)
+        _ = swim.onGossipPayload(.membership([staleOldUID]))
+
+        #expect(swim.member(for: restarted)?.isAlive == true)
+        #expect(!swim.hasTombstone(restarted))
+        #expect(swim.member(for: self.secondNode) == nil)
+    }
+
+    @Test
+    func test_gossipWithoutUIDAtMyHostPort_shouldBeIgnoredSafely() {
+        var swim = SWIM.Instance(settings: SWIM.Settings(), myself: self.myselfNode)
+        let uidlessSelf = SWIM.Member(
+            node: self.myselfNode.withoutUID,
+            status: .dead,
+            protocolPeriod: 0
+        )
+        let directives = swim.onGossipPayload(.membership([uidlessSelf]))
+        #expect(directives.isEmpty)
+        #expect(swim.member.isAlive)
+    }
+
     // ==== ------------------------------------------------------------------------------------------------------------
     // MARK: Marking members as various statuses
     @Test

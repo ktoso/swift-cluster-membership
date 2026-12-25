@@ -388,6 +388,12 @@ extension SWIM {
                 return directives
             }
 
+            // Guard 3) never add another UID occupying our own host/port; we are authoritative for our address
+            if self.notMyself(node), node.withoutUID == self.myself.withoutUID {
+                self.log.debug("Ignoring attempt to add different UID \(node) on our own host/port \(self.myself)")
+                return directives
+            }
+
             let status = self.normalizeIncoming(status: status, for: node)
 
             let maybeExistingMember = self.member(for: node)
@@ -1160,19 +1166,25 @@ extension SWIM.Instance {
             // The shell is already informed tha the member moved -> alive by the gossipProcessed directive
             _ = self.mark(pingedNode, as: .alive(incarnation: incarnation))
         } else {
-            // The ack came from a node we do not know, e.g. a restarted node which re-used the address of one we
-            // monitor but has a new UID. It must be added through `addMember` (which retires the previous UID and
-            // schedules the node for probing), a bare `mark` would create a member we would never probe.
-            let about = SWIM.Member(
-                node: pingedNode,
-                status: .alive(incarnation: incarnation),
-                protocolPeriod: self.protocolPeriod
-            )
-            directives.append(
-                contentsOf: self.onGossipPayload(about: about).map {
-                    PingResponseDirective.gossipProcessed($0)
+            // Direct evidence: the ack came directly from a node with an unknown UID (e.g. a restarted node on the
+            // same host/port). Add via `addMember` so any previous UID at that address is retired and the new UID is probed
+            let addDirectives = self.addMember(pingedNode, status: .alive(incarnation: incarnation))
+            for directive in addDirectives {
+                switch directive {
+                case .added(let member):
+                    directives.append(
+                        .gossipProcessed(.applied(change: SWIM.MemberStatusChangedEvent(previousStatus: nil, member: member)))
+                    )
+                case .previousHostPortMemberConfirmedDead(let change):
+                    directives.append(.gossipProcessed(.applied(change: change)))
+                case .memberAlreadyKnownDead:
+                    ()
+                case .newerMemberAlreadyPresent(let member):
+                    directives.append(
+                        .gossipProcessed(.applied(change: SWIM.MemberStatusChangedEvent(previousStatus: nil, member: member)))
+                    )
                 }
-            )
+            }
         }
 
         if let pingRequestOrigin = pingRequestOrigin,
@@ -1595,7 +1607,20 @@ extension SWIM.Instance {
     }
 
     internal mutating func onGossipPayload(about member: SWIM.Member) -> [GossipProcessedDirective] {
-        if self.isMyself(member.node) {
+        // Ignore UID-less rumors before dispatching so a UID-less rumor about our own host/port
+        // never enters `onMyselfGossipPayload`
+        guard member.node.uid != nil else {
+            self.log.debug(
+                "Incoming member has no `uid`, ignoring; cannot process gossip without uid",
+                metadata: self.metadata([
+                    "member": "\(member)",
+                    "member/node": "\(member.node.detailedDescription)",
+                ])
+            )
+            return []
+        }
+
+        if member.node == self.myself {
             return [self.onMyselfGossipPayload(myself: member)]
         } else {
             return self.onOtherMemberGossipPayload(member: member)
@@ -1711,6 +1736,16 @@ extension SWIM.Instance {
                         "member": "\(member)",
                         "member/node": "\(member.node.detailedDescription)",
                     ])
+                )
+                return []
+            }
+
+            // Only retire an existing UID at the same host/port on direct evidence (e.g. a direct ack),
+            // never on third-party gossip, so stale rumors about an old UID cannot kill a live restarted node
+            if self._members.values.contains(where: { $0.node.withoutUID == member.node.withoutUID && $0.node.uid != member.node.uid }) {
+                self.log.debug(
+                    "Ignoring gossip about different UID [\(member.node)] at already-occupied host/port",
+                    metadata: self.metadata
                 )
                 return []
             }
