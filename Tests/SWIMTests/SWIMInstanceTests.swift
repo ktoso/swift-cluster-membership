@@ -247,6 +247,41 @@ final class SWIMInstanceTests {
         #expect(swim.member.isAlive)
     }
 
+    @Test
+    func test_selfConfirmedDead_shouldRemainDeadAndStopProbingOrRefuting() {
+        var swim = SWIM.Instance(settings: SWIM.Settings(), myself: self.myselfNode)
+        _ = swim.addMember(self.secondNode, status: .alive(incarnation: 0))
+
+        // learn via gossip that we were declared dead
+        let deadSelf = SWIM.Member(node: self.myselfNode, status: .dead, protocolPeriod: 0)
+        _ = swim.onGossipPayload(.membership([deadSelf]))
+
+        #expect(swim.isSelfDead)
+        #expect(swim.member.isDead)
+        #expect(swim.status(of: self.myselfNode) == .dead)
+        #expect(swim.otherMemberCount == 1)
+
+        // must not refute suspicions or bump incarnation
+        let incBefore = swim.incarnation
+        let suspectSelf = SWIM.Member(
+            node: self.myselfNode,
+            status: .suspect(incarnation: incBefore, suspectedBy: [self.secondNode]),
+            protocolPeriod: 0
+        )
+        _ = swim.onGossipPayload(.membership([suspectSelf]))
+        #expect(swim.incarnation == incBefore)
+        #expect(swim.member.isDead)
+
+        // must not send acks or periodic pings
+        let pingDirectives = swim.onPing(pingOrigin: self.secondNode, payload: .none, sequenceNumber: 1)
+        let sentAck = pingDirectives.contains {
+            if case .sendAck = $0 { return true }
+            return false
+        }
+        #expect(!sentAck)
+        #expect(swim.onPeriodicPingTick().isEmpty)
+    }
+
     // ==== ------------------------------------------------------------------------------------------------------------
     // MARK: Marking members as various statuses
     @Test

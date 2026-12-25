@@ -150,8 +150,18 @@ extension SWIM {
             self.settings.logger
         }
 
+        /// Whether this node itself has been confirmed `.dead` (SWIM 4.2: Confirm is terminal/absorbing)
+        public private(set) var isSelfDead: Bool = false
+
         /// The `SWIM.Member` representing this instance, also referred to as "myself".
         public var member: SWIM.Member {
+            if self.isSelfDead {
+                return SWIM.Member(
+                    node: self.myself,
+                    status: .dead,
+                    protocolPeriod: self.protocolPeriod
+                )
+            }
             if let storedMyself = self.member(forNode: self.swimNode),
                 !storedMyself.status.isAlive
             {
@@ -590,6 +600,10 @@ extension SWIM {
             self._members[node] = member
 
             if status.isDead {
+                if self.isMyself(node) {
+                    // SWIM 4.2: once this node is confirmed dead, it remains permanently dead regardless of tombstone TTL
+                    self.isSelfDead = true
+                }
                 if let _ = self._members.removeValue(forKey: node) {
                     self.metrics.membersTotalDead.increment()
                 }
@@ -849,8 +863,8 @@ extension SWIM.Instance {
         if self.notMyself(node) {
             return self._members[node]?.status
         } else {
-            // we consider ourselves always as alive (enables refuting others suspecting us)
-            return .alive(incarnation: self.incarnation)
+            // SWIM 4.2: we consider ourselves alive (to refute suspicions) until confirmed `.dead`
+            return self.isSelfDead ? .dead : .alive(incarnation: self.incarnation)
         }
     }
 
@@ -903,7 +917,8 @@ extension SWIM.Instance {
     ///
     /// This is equal to `n-1` where `n` is the number of nodes in the cluster.
     public var otherMemberCount: Int {
-        self.allMemberCount - 1
+        let selfPresent = self._members[self.myself] != nil ? 1 : 0
+        return max(0, self.allMemberCount - selfPresent)
     }
 
     /// Count of all members, including the myself node as well as any unreachable and dead nodes which are still kept in the membership.
@@ -956,6 +971,11 @@ extension SWIM.Instance {
     ///
     /// - Returns: `SWIM.Instance.PeriodicPingTickDirective` which must be interpreted by a shell implementation
     public mutating func onPeriodicPingTick() -> [PeriodicPingTickDirective] {
+        // SWIM 4.2: a confirmed-dead node must stop probing peers
+        if self.isSelfDead {
+            return []
+        }
+
         defer {
             self.incrementProtocolPeriod()
         }
@@ -1075,16 +1095,18 @@ extension SWIM.Instance {
             .gossipProcessed(g)
         }
 
-        // 2) Prepare reply
-        directives.append(
-            .sendAck(
-                to: pingOrigin,
-                pingedTarget: self.myself,
-                incarnation: self.incarnation,
-                payload: self.makeGossipPayload(to: pingOrigin),
-                acknowledging: sequenceNumber
+        // 2) Prepare reply (SWIM 4.2: a confirmed-dead node must not ack pings as alive)
+        if !self.isSelfDead {
+            directives.append(
+                .sendAck(
+                    to: pingOrigin,
+                    pingedTarget: self.myself,
+                    incarnation: self.incarnation,
+                    payload: self.makeGossipPayload(to: pingOrigin),
+                    acknowledging: sequenceNumber
+                )
             )
-        )
+        }
 
         return directives
     }
@@ -1661,6 +1683,11 @@ extension SWIM.Instance {
         // Note, we don't yield changes for myself node observations, thus the self node will never be reported as unreachable,
         // after all, we can always reach ourselves. We may reconsider this if we wanted to allow SWIM to inform us about
         // the fact that many other nodes think we're unreachable, and thus we could perform self-downing based upon this information
+
+        // SWIM 4.2: once confirmed `.dead`, this node must not refute suspicions or resurrect itself
+        if self.isSelfDead {
+            return .ignored
+        }
 
         switch incoming.status {
         case .alive:
