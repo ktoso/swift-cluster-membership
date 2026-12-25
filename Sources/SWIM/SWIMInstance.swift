@@ -1223,8 +1223,15 @@ extension SWIM.Instance {
             metadata: self.metadata
         )
         if self.isMember(pingedNode) {
-            // The shell is already informed tha the member moved -> alive by the gossipProcessed directive
-            _ = self.mark(pingedNode, as: .alive(incarnation: incarnation))
+            // SWIM 4.2: a higher-incarnation ack refutes `.suspect`/`.unreachable` even when the ack's gossip
+            // payload did not carry an entry for `pingedNode` (e.g. capped at `maxNumberOfMessagesPerGossip`)
+            if case .applied(let previousStatus, let member) = self.mark(pingedNode, as: .alive(incarnation: incarnation)) {
+                directives.append(
+                    .gossipProcessed(
+                        .applied(change: SWIM.MemberStatusChangedEvent(previousStatus: previousStatus, member: member))
+                    )
+                )
+            }
         } else {
             // Direct evidence: the ack came directly from a node with an unknown UID (e.g. a restarted node on the
             // same host/port). Add via `addMember` so any previous UID at that address is retired and the new UID is probed

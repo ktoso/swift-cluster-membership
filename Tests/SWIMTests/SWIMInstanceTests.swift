@@ -319,6 +319,32 @@ final class SWIMInstanceTests {
         #expect(!s1.supersedes(both))
     }
 
+    @Test
+    func test_onPingAckResponse_higherIncarnationWithEmptyPayload_shouldEmitUnreachableToAliveChange() {
+        var settings = SWIM.Settings()
+        settings.unreachability = .enabled
+        var swim = SWIM.Instance(settings: settings, myself: self.myselfNode)
+        _ = swim.addMember(self.secondNode, status: .unreachable(incarnation: 0))
+
+        let directives = swim.onPingAckResponse(
+            target: self.secondNode,
+            incarnation: 1,
+            payload: .none,
+            pingRequestOrigin: nil,
+            pingRequestSequenceNumber: nil,
+            sequenceNumber: 1
+        )
+
+        let emitted = directives.compactMap { directive -> SWIM.MemberStatusChangedEvent? in
+            if case .gossipProcessed(.applied(.some(let change))) = directive { return change }
+            return nil
+        }
+        #expect(emitted.count == 1)
+        #expect(emitted.first?.previousStatus == .unreachable(incarnation: 0))
+        #expect(emitted.first?.status == .alive(incarnation: 1))
+        #expect(emitted.first?.isReachabilityChange == true)
+    }
+
     // ==== ------------------------------------------------------------------------------------------------------------
     // MARK: Marking members as various statuses
     @Test
