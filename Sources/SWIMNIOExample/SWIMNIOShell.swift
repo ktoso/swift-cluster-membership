@@ -442,7 +442,7 @@ public actor SWIMNIOShell {
             case .newlySuspect(let previousStatus, let suspect):
                 self.log.debug("Member [\(suspect)] marked as suspect")
                 let event = SWIM.MemberStatusChangedEvent(previousStatus: previousStatus, member: suspect)
-                directChangesToAnnounce.append(event)
+                reachabilityChangesToAnnounce.append(event)
 
             case .nackReceived:
                 self.log.debug("Received `nack` from indirect probing of [\(pingedPeer)]")
@@ -789,7 +789,12 @@ public actor SWIMNIOShell {
 
     /// Announce a reachability change only if the event represents one.
     private func announceIfReachabilityChange(_ change: SWIM.MemberStatusChangedEvent?) {
-        guard let change = change, change.isReachabilityChange else {
+        guard let change = change else {
+            return
+        }
+        // Announce reachability changes as well as terminal `.dead` transitions (including `.unreachable -> .dead`)
+        let isTerminalDeath = change.status.isDead && change.previousStatus?.isDead != true
+        guard change.isReachabilityChange || isTerminalDeath else {
             return
         }
         self.onMemberStatusChange(change)
