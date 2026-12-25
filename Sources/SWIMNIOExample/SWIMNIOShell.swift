@@ -33,7 +33,9 @@ public actor SWIMNIOShell {
     private var hasStarted = false
     internal var swim: SWIM.Instance
     private var pendingPings: [SWIM.SequenceNumber: CheckedContinuation<SWIM.PingResponse, any Error>] = [:]
-    private var monitoringTasks: [Node: Task<Void, Never>] = [:]
+    internal var monitoringTasks: [Node: Task<Void, Never>] = [:]
+    private var monitoringTaskIDs: [Node: UInt64] = [:]
+    private var nextMonitoringTaskID: UInt64 = 0
     private var nextPeriodicTickTask: Task<Void, Never>?
 
     let settings: SWIMNIO.Settings
@@ -181,6 +183,7 @@ public actor SWIMNIOShell {
             task.cancel()
         }
         self.monitoringTasks.removeAll()
+        self.monitoringTaskIDs.removeAll()
 
         for (_, continuation) in self.pendingPings {
             continuation.resume(throwing: CancellationError())
@@ -662,8 +665,19 @@ public actor SWIMNIOShell {
         // Cancel any existing monitoring task for this node to avoid duplication
         self.monitoringTasks[node]?.cancel()
 
+        let taskID = self.nextMonitoringTaskID
+        self.nextMonitoringTaskID += 1
+
         let task = Task {
-            defer { self.monitoringTasks.removeValue(forKey: node) }
+            defer {
+                // Only clean up our own registration: when re-attempting, this task registers its successor under
+                // the same node before it finishes, and removing that one would leave it running untracked
+                // (i.e. it could no longer be cancelled on shutdown).
+                if self.monitoringTaskIDs[node] == taskID {
+                    self.monitoringTasks.removeValue(forKey: node)
+                    self.monitoringTaskIDs.removeValue(forKey: node)
+                }
+            }
 
             let sequenceNumber = self.swim.nextSequenceNumber()
             self.tracelog(
@@ -698,6 +712,7 @@ public actor SWIMNIOShell {
         }
 
         self.monitoringTasks[node] = task
+        self.monitoringTaskIDs[node] = taskID
     }
 
     private func receiveConfirmDead(deadNode node: Node) {

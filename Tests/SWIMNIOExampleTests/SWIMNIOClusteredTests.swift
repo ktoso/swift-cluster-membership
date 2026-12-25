@@ -76,6 +76,24 @@ struct SWIMNIOClusteredTests {
     }
 
     @Test
+    func test_real_unreachableContactPoint_retryingMonitorTaskShouldStayTracked() async throws {
+        try await withRealClusteredTestScope { cluster in
+            let unreachable = Node(protocol: "udp", host: "127.0.0.1", port: 59_998, uid: nil)
+            let (service, _) = try await cluster.makeClusterNode { settings in
+                settings.swim.initialContactPoints = [unreachable]
+            }
+
+            // the initial attempt takes ~1s to time out, then waits 5s before re-attempting; wait until the re-attempt
+            try await Task.sleep(for: .seconds(7))
+
+            // the retry's task must still be tracked, so that shutting down the shell can cancel it
+            #expect(await service.shell.monitoringTasks.count == 1)
+            await service.shell.receiveShutdown()
+            #expect(await service.shell.monitoringTasks.isEmpty)
+        }
+    }
+
+    @Test
     func test_real_peers_2_connect_first_terminates() async throws {
         try await withRealClusteredTestScope { cluster in
             let (firstHandler, firstChannel) = try await cluster.makeClusterNode { settings in
