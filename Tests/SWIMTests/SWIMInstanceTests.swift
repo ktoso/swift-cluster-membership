@@ -115,6 +115,44 @@ final class SWIMInstanceTests {
         #expect(aboutMyself.contains { $0.status == .alive(incarnation: 1) })
     }
 
+    @Test
+    func test_suspicionTimeout_shouldDecayFromMaxToMin() {
+        var settings = SWIM.Settings()
+        settings.lifeguard.suspicionTimeoutMin = .seconds(1)
+        settings.lifeguard.suspicionTimeoutMax = .seconds(10)
+        let swim = SWIM.Instance(settings: settings, myself: self.myselfNode)
+
+        let cap = settings.lifeguard.maxIndependentSuspicions
+        #expect(swim.suspicionTimeout(suspectedByCount: 1) == .seconds(10))
+        #expect(swim.suspicionTimeout(suspectedByCount: cap) == .seconds(1))
+        #expect(swim.suspicionTimeout(suspectedByCount: cap + 5) == .seconds(1))
+        #expect(swim.suspicionTimeout(suspectedByCount: 2) < swim.suspicionTimeout(suspectedByCount: 1))
+    }
+
+    @Test
+    func test_suspicion_withSingleSuspector_shouldUseFullSuspicionTimeoutMax() {
+        var settings = SWIM.Settings()
+        settings.unreachability = .enabled
+        settings.lifeguard.suspicionTimeoutMin = .seconds(1)
+        settings.lifeguard.suspicionTimeoutMax = .seconds(10)
+        let start = ContinuousClock.now
+        let mockTime = Mutex(start)
+        settings.timeSourceNow = { mockTime.withLock { $0 } }
+        var swim = SWIM.Instance(settings: settings, myself: self.myselfNode)
+        _ = swim.addMember(self.secondNode, status: .alive(incarnation: 0))
+
+        _ = swim.mark(self.secondNode, as: swim.makeSuspicion(incarnation: 0))
+
+        // a single suspicion must not time out before the max timeout (it has no independent confirmations)
+        mockTime.withLock { $0 = start.advanced(by: .seconds(9)) }
+        _ = swim.onPeriodicPingTick()
+        #expect(swim.member(for: self.secondNode)?.isSuspect == true)
+
+        mockTime.withLock { $0 = start.advanced(by: .seconds(11)) }
+        _ = swim.onPeriodicPingTick()
+        #expect(swim.member(for: self.secondNode)?.isUnreachable == true)
+    }
+
     // ==== ------------------------------------------------------------------------------------------------------------
     // MARK: Marking members as various statuses
     @Test

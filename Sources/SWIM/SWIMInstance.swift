@@ -634,6 +634,13 @@ extension SWIM {
             let minTimeout = self.settings.lifeguard.suspicionTimeoutMin.nanoseconds
             let maxTimeout = self.settings.lifeguard.suspicionTimeoutMax.nanoseconds
 
+            // `suspectedBy` includes the node which originally raised the suspicion (possibly ourselves), and is capped
+            // at `maxIndependentSuspicions` entries in total. Lifeguard's `C` counts only the *additional* independent
+            // confirmations, so a lone suspicion gets the full `suspicionTimeoutMax` and the timeout reaches
+            // `suspicionTimeoutMin` once the cap is reached.
+            let maxConfirmations = max(1, self.settings.lifeguard.maxIndependentSuspicions - 1)
+            let confirmations = min(max(0, suspectedByCount - 1), maxConfirmations)
+
             return .nanoseconds(
                 Int(
                     max(
@@ -642,8 +649,8 @@ extension SWIM {
                             - Int64(
                                 round(
                                     Double(maxTimeout - minTimeout)
-                                        * (log2(Double(suspectedByCount + 1))
-                                            / log2(Double(self.settings.lifeguard.maxIndependentSuspicions + 1)))
+                                        * (log2(Double(confirmations + 1))
+                                            / log2(Double(maxConfirmations + 1)))
                                 )
                             )
                     )
