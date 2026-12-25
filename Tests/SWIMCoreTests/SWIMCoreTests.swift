@@ -124,6 +124,106 @@ struct SWIMCoreTests {
     }
 
     @Test
+    func test_intermediary_sendsNackAt80PercentAndStillForwardsLateAck() {
+        var sm = SWIMCore.StateMachine(myself: self.n2, randomSeed: 11)
+        let t0 = SWIMCore.Instant.zero
+        _ = sm.handle(.start, now: t0)
+
+        let req = SWIMCore.PingRequest(
+            sequenceNumber: 99,
+            from: self.n1,
+            target: self.n3,
+            budgetNanoseconds: 500_000_000,
+            gossip: []
+        )
+        let relayEffects = sm.handle(.received(.pingRequest(req)), now: t0)
+
+        var localSeq: SWIMCore.SequenceNumber?
+        for effect in relayEffects {
+            if case .send(.ping(let ping), to: .member(self.n3)) = effect {
+                localSeq = ping.sequenceNumber
+            }
+        }
+        guard let lSeq = localSeq else {
+            Issue.record("Expected relayed ping to n3")
+            return
+        }
+
+        // At 80% of budget (400ms), intermediary sends `.nack` to origin and arms `.relayExpire`
+        let t1 = t0.advanced(by: .milliseconds(400))
+        let nackEffects = sm.handle(.timerFired(.relayNack(lSeq)), now: t1)
+        let sentNack = nackEffects.contains {
+            if case .send(.nack(let n), to: .member(self.n1)) = $0 {
+                return n.sequenceNumber == 99 && n.target == self.n3
+            }
+            return false
+        }
+        #expect(sentNack)
+        #expect(nackEffects.contains(.schedule(.relayExpire(lSeq), after: .milliseconds(100))))
+
+        // Target responds 50ms later (within remaining 20% budget) -> intermediary STILL forwards `.ack`!
+        let t2 = t1.advanced(by: .milliseconds(50))
+        let forwardEffects = sm.handle(
+            .received(.ack(SWIMCore.Ack(sequenceNumber: lSeq, from: self.n3, target: self.n3, incarnation: 0, via: nil, gossip: []))),
+            now: t2
+        )
+        let forwardedAck = forwardEffects.contains {
+            if case .send(.ack(let a), to: .member(self.n1)) = $0 {
+                return a.sequenceNumber == 99 && a.target == self.n3 && a.via == self.n2
+            }
+            return false
+        }
+        #expect(forwardedAck)
+        #expect(forwardEffects.contains(.cancel(.relayExpire(lSeq))))
+        #expect(sm.localHealthMultiplier == 0, "Lifeguard IV.A: intermediary must not adjust own LHM")
+    }
+
+    @Test
+    func test_lateDirectAckDuringIndirectPhase_andIndirectAckDecrementsNonZeroLHM() {
+        var sm = SWIMCore.StateMachine(myself: self.n1, randomSeed: 42)
+        let t0 = SWIMCore.Instant.zero
+        _ = sm.handle(.start, now: t0)
+        _ = sm.handle(.received(.ping(SWIMCore.Ping(sequenceNumber: 1, from: self.n2, gossip: []))), now: t0)
+        _ = sm.handle(.received(.ping(SWIMCore.Ping(sequenceNumber: 1, from: self.n3, gossip: []))), now: t0)
+
+        // Raise LHM to 2 via a failed probe with 1 missed nack
+        let t1 = t0.advanced(by: .seconds(1))
+        let tick1 = sm.handle(.timerFired(.protocolPeriod), now: t1)
+        guard case .send(.ping(let p1), to: .member(_))? = tick1.first(where: {
+            if case .send(.ping, to: _) = $0 { return true }
+            return false
+        }) else {
+            Issue.record("Expected first ping")
+            return
+        }
+        _ = sm.handle(.timerFired(.directProbeTimeout(p1.sequenceNumber)), now: t1.advanced(by: .milliseconds(300)))
+
+        // Period ends with no ack and 1 missed nack -> LHM becomes +1 (failed) + 1 (missed nack) = 2
+        let t2 = t1.advanced(by: .seconds(1))
+        let tick2 = sm.handle(.timerFired(.protocolPeriod), now: t2)
+        #expect(sm.localHealthMultiplier == 2)
+
+        // Second probe starts -> direct timeout -> LATE direct ack arrives during indirect phase -> LHM drops 2 -> 1!
+        guard case .send(.ping(let p2), to: .member(let target2))? = tick2.first(where: {
+            if case .send(.ping, to: _) = $0 { return true }
+            return false
+        }) else {
+            Issue.record("Expected second ping")
+            return
+        }
+        let t3 = t2.advanced(by: .milliseconds(900))
+        _ = sm.handle(.timerFired(.directProbeTimeout(p2.sequenceNumber)), now: t3)
+
+        let lateAckEffects = sm.handle(
+            .received(.ack(SWIMCore.Ack(sequenceNumber: p2.sequenceNumber, from: target2, target: target2, incarnation: 0, via: nil, gossip: []))),
+            now: t3.advanced(by: .milliseconds(50))
+        )
+        #expect(sm.localHealthMultiplier == 1, "SWIM 3.1 / Lifeguard IV.A: late direct ack must succeed and decrement LHM")
+        #expect(lateAckEffects.contains(.observed(.probeSucceeded(target: target2, via: nil, newLHM: 1))))
+        #expect(sm.invariantViolations().isEmpty)
+    }
+
+    @Test
     func test_suspicionTimeout_scalesLogarithmicallyWithClusterSizeAndConfirmations() {
         var config = SWIMCore.Configuration()
         config.probeInterval = .seconds(1)

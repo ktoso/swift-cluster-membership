@@ -72,7 +72,8 @@ public distributed actor SWIMPeer<
     private var stateMachine: SWIMCore.StateMachine
     private let addressMapper: AddressMapper
     private var resolvedPeers: [SWIMCore.Address: any SWIMPeerProtocol<ActorSystem>] = [:]
-    private var timers: [SWIMCore.TimerID: Task<Void, Never>] = [:]
+    private var timers: [SWIMCore.TimerID: (generation: UInt64, task: Task<Void, Never>)] = [:]
+    private var nextTimerGeneration: UInt64 = 1
     private let clockOrigin: ContinuousClock.Instant = .now
     private let log: Logger
     private let eventsContinuation: AsyncStream<SWIMCore.MemberStatusChangedEvent>.Continuation
@@ -183,8 +184,10 @@ public distributed actor SWIMPeer<
     // ==== -----------------------------------------------------------------------
     // MARK: Synchronous effect interpreter
 
-    private func onTimerFired(_ id: SWIMCore.TimerID) {
-        guard self.timers.removeValue(forKey: id) != nil else { return }
+    private func onTimerFired(_ id: SWIMCore.TimerID, generation: UInt64) {
+        // Ignore stale timer callbacks that raced with a re-arm or cancellation
+        guard self.timers[id]?.generation == generation else { return }
+        self.timers.removeValue(forKey: id)
         self.step(.timerFired(id))
     }
 
@@ -223,16 +226,19 @@ public distributed actor SWIMPeer<
             }
 
         case .schedule(let id, after: let delay):
-            self.timers[id]?.cancel()
-            self.timers[id] = Task { [weak self] in
+            self.timers[id]?.task.cancel()
+            let generation = self.nextTimerGeneration
+            self.nextTimerGeneration &+= 1
+            let task = Task { [weak self] in
                 try? await Task.sleep(for: delay)
                 guard !Task.isCancelled, let self else { return }
                 // Local SE-0575 `nowait`: enqueues directly on actor without suspending or throwing
-                nowait self.onTimerFired(id)
+                nowait self.onTimerFired(id, generation: generation)
             }
+            self.timers[id] = (generation: generation, task: task)
 
         case .cancel(let id):
-            self.timers.removeValue(forKey: id)?.cancel()
+            self.timers.removeValue(forKey: id)?.task.cancel()
 
         case .membershipChanged(let event):
             self.log.debug(
@@ -295,8 +301,8 @@ public distributed actor SWIMPeer<
     }
 
     private func cleanupAllTimers() {
-        for (_, task) in self.timers {
-            task.cancel()
+        for (_, entry) in self.timers {
+            entry.task.cancel()
         }
         self.timers.removeAll()
     }

@@ -100,6 +100,8 @@ extension SWIMCore {
             let origin: NodeID
             let originSequenceNumber: SequenceNumber
             let target: NodeID
+            let remainingAfterNackNanoseconds: UInt64
+            var nackSent: Bool
         }
 
         private struct GossipItem: Hashable, Sendable {
@@ -322,10 +324,13 @@ extension SWIMCore {
                 )
 
             case .relayNack(let localSeq):
-                // R3: intermediary's ping to target timed out -> send `.nack` to origin, never adjust own LHM (Lifeguard IV.A)
-                guard let relay = self.pendingRelays.removeValue(forKey: localSeq) else {
+                // R3: intermediary's ping to target reached 80% of budget -> send `.nack` to origin, never adjust own LHM (Lifeguard IV.A)
+                // Keep the relay entry until `.relayExpire` so a late `.ack` from target can still be forwarded
+                guard var relay = self.pendingRelays[localSeq], !relay.nackSent else {
                     return  // stale timer
                 }
+                relay.nackSent = true
+                self.pendingRelays[localSeq] = relay
                 effects.append(
                     .observed(
                         .relayNackSent(
@@ -347,6 +352,19 @@ extension SWIMCore {
                         to: .member(relay.origin)
                     )
                 )
+                if relay.remainingAfterNackNanoseconds > 0 {
+                    effects.append(
+                        .schedule(
+                            .relayExpire(localSeq),
+                            after: .nanoseconds(Int64(min(relay.remainingAfterNackNanoseconds, UInt64(Int64.max))))
+                        )
+                    )
+                } else {
+                    self.pendingRelays.removeValue(forKey: localSeq)
+                }
+
+            case .relayExpire(let localSeq):
+                self.pendingRelays.removeValue(forKey: localSeq)
 
             case .suspicion(let node, let inc):
                 // S4: suspicion timer expired -> promote to `.unreachable` (if enabled) or `.dead` (SWIM 4.2)
@@ -422,13 +440,16 @@ extension SWIMCore {
                 }
 
                 let localSeq = self.allocateSequenceNumber()
+                let relayTimeoutNs = UInt64(
+                    Double(req.budgetNanoseconds) * self.configuration.indirectPingTimeoutMultiplier
+                )
+                let remainingNs = req.budgetNanoseconds > relayTimeoutNs ? (req.budgetNanoseconds - relayTimeoutNs) : 0
                 self.pendingRelays[localSeq] = PendingRelay(
                     origin: req.from,
                     originSequenceNumber: req.sequenceNumber,
-                    target: req.target
-                )
-                let relayTimeoutNs = UInt64(
-                    Double(req.budgetNanoseconds) * self.configuration.indirectPingTimeoutMultiplier
+                    target: req.target,
+                    remainingAfterNackNanoseconds: remainingNs,
+                    nackSent: false
                 )
                 let relayTimeout = Duration.nanoseconds(Int64(min(relayTimeoutNs, UInt64(Int64.max))))
 
@@ -454,9 +475,10 @@ extension SWIMCore {
                 self.processGossip(ack.gossip, now: now, effects: &effects)
                 if self.isSelfDead { return }
 
-                // R2: check if this ack completes an intermediary relay
+                // R2: check if this ack completes an intermediary relay (even if `.nack` was already sent!)
                 if let relay = self.pendingRelays.removeValue(forKey: ack.sequenceNumber) {
                     effects.append(.cancel(.relayNack(ack.sequenceNumber)))
+                    effects.append(.cancel(.relayExpire(ack.sequenceNumber)))
                     // Apply ack's alive incarnation locally too
                     self.recordDirectContact(from: ack.target, incarnation: ack.incarnation, now: now, effects: &effects)
                     effects.append(
@@ -814,6 +836,7 @@ extension SWIMCore {
             }
             for seq in self.pendingRelays.keys.sorted() {
                 effects.append(.cancel(.relayNack(seq)))
+                effects.append(.cancel(.relayExpire(seq)))
             }
             self.pendingRelays.removeAll()
             for addr in self.pendingContactPoints.keys.sorted() {

@@ -367,6 +367,7 @@ extension SWIMCore {
         case protocolPeriod
         case directProbeTimeout(SequenceNumber)
         case relayNack(SequenceNumber)
+        case relayExpire(SequenceNumber)
         case suspicion(NodeID, Incarnation)
         case joinRetry(Address)
         case tombstoneCleanup
