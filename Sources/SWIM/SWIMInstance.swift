@@ -483,12 +483,11 @@ extension SWIM {
                 // and also likely receive multiple pings within a very short time frame.
                 let insertIndex = Int.random(in: self.membersToPing.startIndex...self.membersToPing.endIndex)
                 self.membersToPing.insert(member, at: insertIndex)
-                if insertIndex <= self.membersToPingIndex {
-                    // If we inserted the new member before the current `membersToPingIndex`,
-                    // we need to advance the index to avoid pinging the same member multiple
-                    // times in a row. This is especially critical when inserting a larger
-                    // number of members, e.g. when the cluster is just being formed, or
-                    // on a rolling restart.
+                if insertIndex < self.membersToPingIndex {
+                    // If we inserted the new member into the already-visited prefix (`0..<membersToPingIndex`),
+                    // advance the index so we keep pointing at the same next unvisited member and don't
+                    // re-ping the previous member. When `insertIndex == membersToPingIndex` (including at index 0),
+                    // the new member simply becomes the next member to ping in the current round
                     self.advanceMembersToPingIndex()
                 }
             }
