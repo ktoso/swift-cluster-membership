@@ -67,6 +67,19 @@ final class SWIMInstanceTests {
         #expect(swim.member.node == self.myselfNode)
     }
 
+    @Test
+    func test_addMember_shouldReplaceManuallyAddedMemberWithoutUID() {
+        var swim = SWIM.Instance(settings: SWIM.Settings(), myself: self.myselfNode)
+
+        let withoutUID = self.secondNode.withoutUID
+        swim._members[withoutUID] = SWIM.Member(node: withoutUID, status: .alive(incarnation: 0), protocolPeriod: 0)
+
+        _ = swim.addMember(self.secondNode, status: .alive(incarnation: 0))
+
+        #expect(swim._members[withoutUID] == nil)
+        #expect(swim.member(for: self.secondNode)?.status.isAlive == true)
+    }
+
     // ==== ------------------------------------------------------------------------------------------------------------
     // MARK: Marking members as various statuses
     @Test

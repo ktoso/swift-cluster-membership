@@ -385,7 +385,7 @@ extension SWIM {
 
             // just in case we had a node added manually, and thus we did not know its uuid, let us remove it
             // maybe we replaced a mismatching UID node already, but let's check and remove also if we stored any "without UID" node
-            if let removed = self._members.removeValue(forKey: self.node.withoutUID) {
+            if let removed = self._members[node.withoutUID], removed.node != node {
                 switch self.confirmDead(node: removed.node) {
                 case .ignored:
                     ()  // should not happen?
