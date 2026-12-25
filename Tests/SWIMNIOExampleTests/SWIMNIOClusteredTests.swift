@@ -94,6 +94,65 @@ struct SWIMNIOClusteredTests {
     }
 
     @Test
+    func test_real_peers_5_crashTwoNodesAndRestartWithNewUID() async throws {
+        try await withRealClusteredTestScope { cluster in
+            let configure: @Sendable (inout SWIMNIO.Settings) -> Void = { settings in
+                settings.swim.probeInterval = .milliseconds(200)
+                settings.swim.pingTimeout = .milliseconds(80)
+                settings.swim.lifeguard.suspicionTimeoutMin = .seconds(1)
+                settings.swim.lifeguard.suspicionTimeoutMax = .seconds(3)
+            }
+
+            let (n1, _) = try await cluster.makeClusterNode { settings in
+                configure(&settings)
+            }
+            let (n2, _) = try await cluster.makeClusterNode { settings in
+                configure(&settings)
+                settings.swim.initialContactPoints = [n1.shell.node]
+            }
+            let (n3, _) = try await cluster.makeClusterNode { settings in
+                configure(&settings)
+                settings.swim.initialContactPoints = [n2.shell.node]
+            }
+            let (n4, ch4) = try await cluster.makeClusterNode { settings in
+                configure(&settings)
+                settings.swim.initialContactPoints = [n3.shell.node]
+            }
+            let (n5, ch5) = try await cluster.makeClusterNode { settings in
+                configure(&settings)
+                settings.swim.initialContactPoints = [n4.shell.node]
+            }
+
+            // 1) All 5 nodes converge to full membership
+            for node in [n1, n2, n3, n4, n5] {
+                try await cluster.capturedLogs(of: node.shell.node)
+                    .log(grep: #""swim/members/count": 5"#, within: .seconds(15))
+            }
+
+            // 2) Abruptly crash n4 and n5 (close their UDP sockets without graceful shutdown)
+            try await ch4.close().get()
+            try await ch5.close().get()
+
+            // 3) All 3 survivors detect both crashes and converge down to 3 members
+            for survivor in [n1, n2, n3] {
+                try await cluster.capturedLogs(of: survivor.shell.node)
+                    .log(grep: #""swim/members/count": 3"#, within: .seconds(20))
+            }
+
+            // 4) Bring up a replacement node and rejoin -> all 4 live nodes converge to 4
+            let (n5Replacement, _) = try await cluster.makeClusterNode { settings in
+                configure(&settings)
+                settings.swim.initialContactPoints = [n1.shell.node]
+            }
+
+            for node in [n1, n2, n3, n5Replacement] {
+                try await cluster.capturedLogs(of: node.shell.node)
+                    .log(grep: #""swim/members/count": 4"#, within: .seconds(15))
+            }
+        }
+    }
+
+    @Test
     func test_real_peers_2_connect_first_terminates() async throws {
         try await withRealClusteredTestScope { cluster in
             let (firstHandler, firstChannel) = try await cluster.makeClusterNode { settings in
