@@ -80,6 +80,23 @@ final class SWIMInstanceTests {
         #expect(swim.member(for: self.secondNode)?.status.isAlive == true)
     }
 
+    @Test
+    func test_confirmDead_shouldGossipDeadStatus() {
+        var swim = SWIM.Instance(settings: SWIM.Settings(), myself: self.myselfNode)
+        _ = swim.addMember(self.secondNode, status: .alive(incarnation: 0))
+        _ = swim.addMember(self.thirdNode, status: .alive(incarnation: 0))
+
+        _ = swim.confirmDead(node: self.secondNode)
+
+        guard case .membership(let gossiped) = swim.makeGossipPayload(to: self.thirdNode) else {
+            Issue.record("Expected membership gossip")
+            return
+        }
+        let aboutSecond = gossiped.filter { $0.node == self.secondNode }
+        #expect(aboutSecond.count == 1)
+        #expect(aboutSecond.first?.status.isDead == true)
+    }
+
     // ==== ------------------------------------------------------------------------------------------------------------
     // MARK: Marking members as various statuses
     @Test

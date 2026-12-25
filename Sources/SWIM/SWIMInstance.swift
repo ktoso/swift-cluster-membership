@@ -561,6 +561,12 @@ extension SWIM {
             // seems we gained a new member, and we need to reset gossip counts in order to ensure it also receive information about all nodes
             // TODO: this would be a good place to trigger a full state sync, to speed up convergence; see https://github.com/apple/swift-cluster-membership/issues/37
             for member in self.members { self.addToGossip(member: member) }
+
+            // A member that just became .dead has already been removed from `members`, so the loop above would
+            // skip it and we would keep gossiping its stale (e.g. .alive) state instead of the death notice.
+            if member.isDead {
+                self.addToGossip(member: member)
+            }
         }
 
         mutating func incrementProtocolPeriod() {
