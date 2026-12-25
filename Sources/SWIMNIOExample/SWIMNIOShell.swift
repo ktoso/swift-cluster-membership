@@ -222,7 +222,19 @@ public actor SWIMNIOShell {
             )
 
         case .response(let pingResponse):
-            self.receivePingResponse(response: pingResponse, pingRequestOriginPeer: nil, pingRequestSequenceNumber: nil)
+            // F10: only deliver inbound responses to a matching in-flight pending ping;
+            // drop unmatched/duplicate/late responses instead of falling through to `swim.onPingResponse(nil, nil)`
+            if let continuation = self.pendingPings.removeValue(forKey: pingResponse.sequenceNumber) {
+                continuation.resume(returning: pingResponse)
+            } else {
+                self.log.trace(
+                    "Dropping unmatched or late ping response",
+                    metadata: [
+                        "swim/response": "\(pingResponse)",
+                        "swim/response/sequenceNumber": "\(pingResponse.sequenceNumber)",
+                    ]
+                )
+            }
         }
     }
 
@@ -350,12 +362,6 @@ public actor SWIMNIOShell {
                 "swim/response/sequenceNumber": "\(response.sequenceNumber)",
             ])
         )
-
-        // First, check if this is a response to a pending ping we sent
-        if let continuation = self.pendingPings.removeValue(forKey: response.sequenceNumber) {
-            continuation.resume(returning: response)
-            return
-        }
 
         let directives = self.swim.onPingResponse(
             response: response,
@@ -540,8 +546,16 @@ public actor SWIMNIOShell {
         }
         defer { timeoutTask.cancel() }
 
-        let response = try await withCheckedThrowingContinuation { continuation in
-            self.pendingPings[sequenceNumber] = continuation
+        if Task.isCancelled {
+            throw CancellationError()
+        }
+
+        let response: SWIM.PingResponse = try await withCheckedThrowingContinuation { continuation in
+            if Task.isCancelled {
+                continuation.resume(throwing: CancellationError())
+            } else {
+                self.pendingPings[sequenceNumber] = continuation
+            }
         }
 
         self.receiveEveryPingRequestResponse(result: response, pingedPeer: target)
@@ -584,6 +598,13 @@ public actor SWIMNIOShell {
             while let result = await group.next() {
                 if case .success(let response) = result, case .ack = response {
                     firstAck = response
+                    // F11: unblock sibling continuations immediately so `withTaskGroup` does not stall
+                    // waiting for their timeouts (which would also falsely penalize LHM with missed nacks)
+                    for detail in directive.requestDetails {
+                        if let pending = self.pendingPings.removeValue(forKey: detail.sequenceNumber) {
+                            pending.resume(throwing: CancellationError())
+                        }
+                    }
                     group.cancelAll()
                     break
                 }
