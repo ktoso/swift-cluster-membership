@@ -998,6 +998,20 @@ final class SWIMInstanceTests {
     }
 
     @Test
+    func test_onPingRequestResponse_decrementLHAMultiplier_whenGotIndirectAck() {
+        var swim = SWIM.Instance(settings: SWIM.Settings(), myself: self.myselfNode)
+
+        _ = swim.addMember(self.secondNode, status: .suspect(incarnation: 0, suspectedBy: [self.myselfNode]))
+        swim.localHealthMultiplier = 2
+
+        _ = swim.onPingRequestResponse(
+            .ack(target: self.secondNode, incarnation: 0, payload: .none, sequenceNumber: 1),
+            pinged: self.secondNode
+        )
+        #expect(swim.localHealthMultiplier == 1)
+    }
+
+    @Test
     func test_onPingAckResponse_forwardAckToOriginWithRightSequenceNumber_onAckFromTarget() {
         var swim = SWIM.Instance(settings: SWIM.Settings(), myself: self.myselfNode)
 

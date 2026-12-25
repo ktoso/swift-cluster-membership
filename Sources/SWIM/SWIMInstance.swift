@@ -1444,6 +1444,10 @@ extension SWIM.Instance {
                 PingRequestResponseDirective.gossipProcessed($0)
             }
 
+            // The probe succeeded (indirectly), so we got a timely reply after all; this undoes the `.failedProbe`
+            // penalty applied when the direct ping timed out. A direct ack does the same in `onPingAckResponse`.
+            self.adjustLHMultiplier(.successfulProbe)
+
             switch self.mark(pingedNode, as: .alive(incarnation: incarnation)) {
             case .applied:
                 directives.append(.alive(previousStatus: previousStatus))
