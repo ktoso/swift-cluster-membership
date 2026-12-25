@@ -1012,6 +1012,29 @@ final class SWIMInstanceTests {
     }
 
     @Test
+    func test_onPingAckResponse_fromRestartedNodeWithNewUID_shouldAddItAsProbedMember() {
+        var swim = SWIM.Instance(settings: SWIM.Settings(), myself: self.myselfNode)
+        _ = swim.addMember(self.secondNode, status: .alive(incarnation: 0))
+
+        // same host/port as `secondNode`, but a new UID: the node was restarted; the ack carries no gossip about it
+        let restarted = ClusterMembership.Node(protocol: "test", host: "127.0.0.1", port: 7002, uid: 2223)
+        _ = swim.onPingAckResponse(
+            target: restarted,
+            incarnation: 0,
+            payload: .none,
+            pingRequestOrigin: nil,
+            pingRequestSequenceNumber: nil,
+            sequenceNumber: 1
+        )
+
+        // the old incarnation of the node is gone, and the new one is a regular, probed member
+        #expect(swim.member(for: self.secondNode) == nil)
+        #expect(swim.member(for: restarted)?.status.isAlive == true)
+        #expect(swim.membersToPing.contains { $0.node == restarted })
+        #expect(!swim.membersToPing.contains { $0.node == self.secondNode })
+    }
+
+    @Test
     func test_onPingAckResponse_forwardAckToOriginWithRightSequenceNumber_onAckFromTarget() {
         var swim = SWIM.Instance(settings: SWIM.Settings(), myself: self.myselfNode)
 

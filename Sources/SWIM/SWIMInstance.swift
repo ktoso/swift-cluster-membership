@@ -1124,8 +1124,24 @@ extension SWIM.Instance {
             "Received ack from [\(pingedNode)] with incarnation [\(incarnation)] and payload [\(payload)]",
             metadata: self.metadata
         )
-        // The shell is already informed tha the member moved -> alive by the gossipProcessed directive
-        _ = self.mark(pingedNode, as: .alive(incarnation: incarnation))
+        if self.isMember(pingedNode) {
+            // The shell is already informed tha the member moved -> alive by the gossipProcessed directive
+            _ = self.mark(pingedNode, as: .alive(incarnation: incarnation))
+        } else {
+            // The ack came from a node we do not know, e.g. a restarted node which re-used the address of one we
+            // monitor but has a new UID. It must be added through `addMember` (which retires the previous UID and
+            // schedules the node for probing), a bare `mark` would create a member we would never probe.
+            let about = SWIM.Member(
+                node: pingedNode,
+                status: .alive(incarnation: incarnation),
+                protocolPeriod: self.protocolPeriod
+            )
+            directives.append(
+                contentsOf: self.onGossipPayload(about: about).map {
+                    PingResponseDirective.gossipProcessed($0)
+                }
+            )
+        }
 
         if let pingRequestOrigin = pingRequestOrigin,
             let pingRequestSequenceNumber = pingRequestSequenceNumber
