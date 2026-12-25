@@ -368,7 +368,9 @@ extension SWIM {
             /// if we're adding a node, it may be a reason to declare the previous "incarnation" as dead
             // TODO: could solve by another dictionary without the UIDs?
             if let withoutUIDMatchMember = self._members.first(where: {
-                $0.value.node.withoutUID == node.withoutUID
+                // never consider ourselves as the "previous incarnation" of another node at our host/port,
+                // gossip about some other UID on our address must not cause us to confirm ourselves dead
+                self.notMyself($0.value.node) && $0.value.node.withoutUID == node.withoutUID
             })?.value,
                 node.uid != nil,  // the incoming node has UID, so it definitely is a real node
                 node.uid != withoutUIDMatchMember.node.uid

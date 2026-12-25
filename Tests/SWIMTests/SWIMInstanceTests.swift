@@ -55,6 +55,18 @@ final class SWIMInstanceTests {
         #expect(swim.notMyself(someone))
     }
 
+    @Test
+    func test_addMember_differentUIDAtMyHostPort_shouldNotConfirmMyselfDead() {
+        var swim = SWIM.Instance(settings: SWIM.Settings(), myself: self.myselfNode)
+
+        let impostor = ClusterMembership.Node(protocol: "test", host: "127.0.0.1", port: 7001, uid: 9999)
+        _ = swim.addMember(impostor, status: .alive(incarnation: 0))
+
+        #expect(!swim.hasTombstone(self.myselfNode))
+        #expect(swim.member.status.isAlive)
+        #expect(swim.member.node == self.myselfNode)
+    }
+
     // ==== ------------------------------------------------------------------------------------------------------------
     // MARK: Marking members as various statuses
     @Test
