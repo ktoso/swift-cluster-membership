@@ -1353,42 +1353,39 @@ final class SWIMInstanceTests {
     // ==== ------------------------------------------------------------------------------------------------------------
     // MARK: Selecting members to ping
     @Test
-    func test_nextMemberToPing_shouldReturnEachMemberOnceBeforeRepeatingAndKeepOrder() throws {
+    func test_nextMemberToPing_shouldReturnEachMemberOncePerTraversalAndReshuffle() throws {
         var swim = SWIM.Instance(settings: SWIM.Settings(), myself: self.myselfNode)
 
         let memberCount = 10
-        var members: Set<Node> = []
+        var allMembers: Set<Node> = []
         for i in 1...memberCount {
             var node = self.myselfNode
             node.port = 8000 + i
-            members.insert(node)
+            allMembers.insert(node)
             _ = swim.addMember(node, status: .alive(incarnation: 0))
         }
 
-        var seenNodes: [Node] = []
+        var firstRound: [Node] = []
         for _ in 1...memberCount {
             guard let member = swim.nextPeerToPing() else {
                 Issue.record("Could not fetch member to ping")
                 return
             }
-
-            seenNodes.append(member)
-            members = members.filter {
-                $0 != member
-            }
+            firstRound.append(member)
         }
+        #expect(Set(firstRound) == allMembers, "all members should be visited once in first traversal")
 
-        #expect(members.isEmpty, "all members should have been selected at least once")
-
-        // should loop around and we should encounter all the same members now
+        // SWIM 4.3: second traversal visits every member once again after reshuffling, without immediately repeating the last
+        var secondRound: [Node] = []
         for _ in 1...memberCount {
             guard let member = swim.nextPeerToPing() else {
                 Issue.record("Could not fetch member to ping")
                 return
             }
-
-            #expect(seenNodes.removeFirst() == member)
+            secondRound.append(member)
         }
+        #expect(Set(secondRound) == allMembers, "all members should be visited once in second traversal")
+        #expect(secondRound.first != firstRound.last, "reshuffle should not immediately re-ping the last member")
     }
 
     @Test

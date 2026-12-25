@@ -538,10 +538,20 @@ extension SWIM {
                 return nil
             }
 
-            defer {
-                self.advanceMembersToPingIndex()
+            let next = self.membersToPing[self.membersToPingIndex].node
+            self.advanceMembersToPingIndex()
+
+            // SWIM 4.3: on completing a traversal of the entire list, rearrange to a random reordering
+            // Avoid placing the just-pinged member at index 0 so it is not probed twice in a row
+            if self.membersToPingIndex == 0, self.membersToPing.count > 1 {
+                self.membersToPing.shuffle()
+                if self.membersToPing[0].node == next {
+                    let swapIndex = Int.random(in: 1..<self.membersToPing.count)
+                    self.membersToPing.swapAt(0, swapIndex)
+                }
             }
-            return self.membersToPing[self.membersToPingIndex].node
+
+            return next
         }
 
         /// Selects `settings.indirectProbeCount` members to send a `ping-req` to.
