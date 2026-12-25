@@ -97,6 +97,24 @@ final class SWIMInstanceTests {
         #expect(aboutSecond.first?.status.isDead == true)
     }
 
+    @Test
+    func test_onGossipPayload_unreachableAboutMyself_shouldGossipRefutation() {
+        var settings = SWIM.Settings()
+        settings.unreachability = .enabled
+        var swim = SWIM.Instance(settings: settings, myself: self.myselfNode)
+        _ = swim.addMember(self.secondNode, status: .alive(incarnation: 0))
+
+        let about = SWIM.Member(node: self.myselfNode, status: .unreachable(incarnation: 0), protocolPeriod: 0)
+        _ = swim.onGossipPayload(.membership([about]))
+
+        guard case .membership(let gossiped) = swim.makeGossipPayload(to: self.secondNode) else {
+            Issue.record("Expected membership gossip")
+            return
+        }
+        let aboutMyself = gossiped.filter { $0.node == self.myselfNode }
+        #expect(aboutMyself.contains { $0.status == .alive(incarnation: 1) })
+    }
+
     // ==== ------------------------------------------------------------------------------------------------------------
     // MARK: Marking members as various statuses
     @Test

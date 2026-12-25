@@ -1593,6 +1593,8 @@ extension SWIM.Instance {
                 // so we need to increment our incarnation number to spread our alive status with the incremented incarnation
                 if unreachableInIncarnation == self.incarnation {
                     self.nextIncarnation()
+                    // refute the unreachable marking right away, same as we do for suspicions
+                    self.addToGossip(member: self.member)
                     return .ignored
                 } else if unreachableInIncarnation > self.incarnation {
                     self.log.warning(
