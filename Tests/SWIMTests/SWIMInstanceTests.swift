@@ -179,6 +179,46 @@ final class SWIMInstanceTests {
         #expect(aboutMyself.first?.status == .alive(incarnation: 1))
     }
 
+    @Test
+    func test_gossipLearnedSuspect_shouldStartLocalSuspicionTimerAndExpire() {
+        var settings = SWIM.Settings()
+        settings.unreachability = .enabled
+        settings.lifeguard.suspicionTimeoutMin = .seconds(1)
+        settings.lifeguard.suspicionTimeoutMax = .seconds(5)
+        let start = ContinuousClock.now
+        let mockTime = Mutex(start)
+        settings.timeSourceNow = { mockTime.withLock { $0 } }
+
+        var swim = SWIM.Instance(settings: settings, myself: self.myselfNode)
+        let gossipSuspect = SWIM.Member(
+            node: self.secondNode,
+            status: .suspect(incarnation: 0, suspectedBy: [self.thirdNode]),
+            protocolPeriod: 0
+        )
+        _ = swim.onGossipPayload(.membership([gossipSuspect]))
+
+        #expect(swim.member(for: self.secondNode)?.localSuspicionStartedAt == start)
+        mockTime.withLock { $0 = start.advanced(by: .seconds(6)) }
+        _ = swim.onPeriodicPingTick()
+        #expect(swim.member(for: self.secondNode)?.isUnreachable == true)
+    }
+
+    @Test
+    func test_incomingSuspicion_shouldCapSuspectedByToMaxIndependentSuspicions() {
+        var settings = SWIM.Settings()
+        settings.lifeguard.maxIndependentSuspicions = 2
+        var swim = SWIM.Instance(settings: settings, myself: self.myselfNode)
+
+        let hugeSet: Set<ClusterMembership.Node> = [self.myselfNode, self.thirdNode, self.fourthNode, self.fifthNode]
+        _ = swim.addMember(self.secondNode, status: .suspect(incarnation: 0, suspectedBy: hugeSet))
+
+        if case .suspect(_, let stored)? = swim.member(for: self.secondNode)?.status {
+            #expect(stored.count == 2)
+        } else {
+            Issue.record("Expected suspect status")
+        }
+    }
+
     // ==== ------------------------------------------------------------------------------------------------------------
     // MARK: Marking members as various statuses
     @Test
@@ -247,7 +287,9 @@ final class SWIMInstanceTests {
 
     @Test
     func test_mark_shouldNotApplyOlderStatus_unreachable() throws {
-        var swim = SWIM.Instance(settings: SWIM.Settings(), myself: self.myselfNode)
+        var settings = SWIM.Settings()
+        settings.unreachability = .enabled
+        var swim = SWIM.Instance(settings: settings, myself: self.myselfNode)
 
         let unreachableMember = self.secondNode
         _ = swim.addMember(unreachableMember, status: .unreachable(incarnation: 1))

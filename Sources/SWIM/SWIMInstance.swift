@@ -285,16 +285,41 @@ extension SWIM {
             .suspect(incarnation: incarnation, suspectedBy: [self.node])
         }
 
+        /// Cap a suspicion set to `maxIndependentSuspicions` entries using deterministic `Node` order
+        /// Lifeguard IV.B: bound independent confirmations tracked per suspicion so the timeout decays to `Min` at `K`
+        func capSuspicions(_ suspectedBy: Set<ClusterMembership.Node>) -> Set<ClusterMembership.Node> {
+            guard suspectedBy.count > self.settings.lifeguard.maxIndependentSuspicions else {
+                return suspectedBy
+            }
+            return Set(suspectedBy.sorted().prefix(self.settings.lifeguard.maxIndependentSuspicions))
+        }
+
         func mergeSuspicions(
             suspectedBy: Set<ClusterMembership.Node>,
             previouslySuspectedBy: Set<ClusterMembership.Node>
         ) -> Set<ClusterMembership.Node> {
-            var newSuspectedBy = previouslySuspectedBy
-            for suspectedBy in suspectedBy.sorted()
-            where newSuspectedBy.count < self.settings.lifeguard.maxIndependentSuspicions {
-                newSuspectedBy.update(with: suspectedBy)
+            // Lifeguard IV.B: merge independent confirmations; taking the smallest K under `Node` order makes merge commutative
+            self.capSuspicions(previouslySuspectedBy.union(suspectedBy))
+        }
+
+        /// Normalize an incoming status before applying it in `addMember` or `mark`:
+        /// - Cap `.suspect` confirmation sets to `maxIndependentSuspicions` (Lifeguard IV.B)
+        /// - Promote `.unreachable` to `.dead` when unreachability is disabled
+        private func normalizeIncoming(status: SWIM.Status, for node: Node) -> SWIM.Status {
+            switch status {
+            case .suspect(let incarnation, let suspectedBy):
+                return .suspect(incarnation: incarnation, suspectedBy: self.capSuspicions(suspectedBy))
+            case .unreachable:
+                if case .disabled = self.settings.unreachability {
+                    self.log.warning(
+                        "Attempted to mark \(node) as `.unreachable`, but unreachability is disabled! Promoting to `.dead`!"
+                    )
+                    return .dead
+                }
+                return status
+            case .alive, .dead:
+                return status
             }
-            return newSuspectedBy
         }
 
         /// Adjust the Local Health-aware Multiplier based on the event causing it.
@@ -363,6 +388,8 @@ extension SWIM {
                 return directives
             }
 
+            let status = self.normalizeIncoming(status: status, for: node)
+
             let maybeExistingMember = self.member(for: node)
             if let existingMember = maybeExistingMember, existingMember.status.supersedes(status) {
                 // we already have a newer state for this member
@@ -399,7 +426,14 @@ extension SWIM {
                 }
             }
 
-            let member = SWIM.Member(node: node, status: status, protocolPeriod: self.protocolPeriod)
+            // SWIM 4.2 / Lifeguard IV.B: a member first learned as `.suspect` via gossip must still start its local suspicion timer
+            let suspicionStartedAt: ContinuousClock.Instant? = status.isSuspect ? self.now() : nil
+            let member = SWIM.Member(
+                node: node,
+                status: status,
+                protocolPeriod: self.protocolPeriod,
+                suspicionStartedAt: suspicionStartedAt
+            )
             self._members[member.node] = member
 
             if self.notMyself(member.node), !member.isDead {
@@ -497,7 +531,7 @@ extension SWIM {
         mutating func mark(_ node: Node, as status: SWIM.Status) -> MarkedDirective {
             let previousStatusOption = self.status(of: node)
 
-            var status = status
+            var status = self.normalizeIncoming(status: status, for: node)
             var protocolPeriod = self.protocolPeriod
             var suspicionStartedAt: ContinuousClock.Instant?
 
@@ -511,18 +545,11 @@ extension SWIM {
                     previouslySuspectedBy: previousSuspectedBy
                 )
                 status = .suspect(incarnation: incomingIncarnation, suspectedBy: suspicions)
-                // we should keep old protocol period when member is already a suspect
+                // Lifeguard IV.B: preserve the local suspicion start time as additional confirmations arrive
                 protocolPeriod = member.protocolPeriod
-                suspicionStartedAt = member.localSuspicionStartedAt
+                suspicionStartedAt = member.localSuspicionStartedAt ?? self.now()
             } else if case .suspect = status {
                 suspicionStartedAt = self.now()
-            } else if case .unreachable = status,
-                case SWIM.Settings.UnreachabilitySettings.disabled = self.settings.unreachability
-            {
-                self.log.warning(
-                    "Attempted to mark \(node) as `.unreachable`, but unreachability is disabled! Promoting to `.dead`!"
-                )
-                status = .dead
             }
 
             if let previousStatus = previousStatusOption, previousStatus.supersedes(status) {
