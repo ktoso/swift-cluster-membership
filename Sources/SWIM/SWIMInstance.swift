@@ -615,7 +615,9 @@ extension SWIM {
                 }
             }
 
-            self.resetGossipPayloads(member: member)
+            // SWIM 4.1: disseminate only the changed member's rumor so fresh updates stay prioritized
+            // at the root of the min-heap (`numberOfTimesGossiped == 0`) instead of competing with N stale entries
+            self.addToGossip(member: member)
 
             return .applied(previousStatus: previousStatusOption, member: member)
         }

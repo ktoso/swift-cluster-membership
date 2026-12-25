@@ -282,6 +282,29 @@ final class SWIMInstanceTests {
         #expect(swim.onPeriodicPingTick().isEmpty)
     }
 
+    @Test
+    func test_mark_shouldOnlyEnqueueChangedMemberForGossip() {
+        var swim = SWIM.Instance(settings: SWIM.Settings(), myself: self.myselfNode)
+        _ = swim.addMember(self.secondNode, status: .alive(incarnation: 0))
+        _ = swim.addMember(self.thirdNode, status: .alive(incarnation: 0))
+
+        // exhaust initial gossip so the heap is quiescent
+        for _ in 0..<20 {
+            _ = swim.makeGossipPayload(to: self.secondNode)
+        }
+
+        // mark only `thirdNode` as suspect -> only `thirdNode` should be enqueued
+        _ = swim.mark(self.thirdNode, as: .suspect(incarnation: 0, suspectedBy: [self.myselfNode]))
+
+        guard case .membership(let gossiped) = swim.makeGossipPayload(to: self.secondNode) else {
+            Issue.record("Expected membership gossip")
+            return
+        }
+        #expect(gossiped.count == 1)
+        #expect(gossiped.first?.node == self.thirdNode)
+        #expect(gossiped.first?.isSuspect == true)
+    }
+
     // ==== ------------------------------------------------------------------------------------------------------------
     // MARK: Marking members as various statuses
     @Test
